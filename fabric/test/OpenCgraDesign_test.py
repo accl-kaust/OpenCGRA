@@ -156,7 +156,8 @@ def test_symbolic_mapping_lowers_through_native_ctrl_and_preloads():
   assert int(word.ctrl) == 25
   assert [int(item) for item in word.fu_in] == [3, 0, 0, 0]
   assert int(word.outport[3]) == 5
-  assert program.constant_preloads[0] == (-3,)
+  assert program.constant_preloads[0] == (0xFFFD,)
+  assert program.constants[0].semantic_value == -3
   assert program.data_preload == (7, 0xFFFF)
   writes = program.control_writes(design.CtrlType, design.AddrType)
   assert int(writes[0][1][0]) == 1

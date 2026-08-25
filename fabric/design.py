@@ -345,21 +345,18 @@ class OpenCgraDesign:
       if program.data_preload != self._data_preload:
         raise FabricError("native program data preload conflicts with OpenCGRA design")
       constant_messages = program.constant_messages(self.DataType)
-      preload_const = [
-        list(constant_messages[tile])
+      preload_const = tuple(
+        constant_messages[tile]
         for tile in range(self.width * self.height)
-      ]
-      preload_data = (
-        None if program.data_preload is None
-        else list(program.data_messages(self.DataType))
       )
+      preload_data = program.data_messages(self.DataType)
     else:
-      preload_const = [
-        [self.DataType(0, 0)] for _ in range(self.width * self.height)
-      ]
+      preload_const = tuple(
+        (self.DataType(0, 0),) for _ in range(self.width * self.height)
+      )
       preload_data = (
         None if self._data_preload is None
-        else [self.DataType(value, 1) for value in self._data_preload]
+        else tuple(self.DataType(value, 1) for value in self._data_preload)
       )
 
     factory = RtlFactory("cgra.CGRARTL.CGRARTL").resolve()

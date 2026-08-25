@@ -33,6 +33,7 @@ _DIRECTIONS = (
   ("west", -1, 0, "east"),
   ("east", 1, 0, "west"),
 )
+_OPPOSITE_INPUT = (1, 0, 3, 2)
 _ROUTE = re.compile(r"^in([0-9]+)_to_out([0-9]+)$")
 _PREDICATE_ROUTE = re.compile(r"^in([0-9]+)_to_predicate$")
 _HOLD = re.compile(r"^hold([1-9][0-9]*)$")
@@ -392,6 +393,17 @@ class OpenCgraDesign:
 
   def _validate_storage_paths(self, decisions):
     routes = {}
+    input_owners = {}
+
+    def own_input(tile, time, source, node):
+      key = (tile, time, source)
+      previous = input_owners.get(key)
+      if previous is not None and previous != node:
+        raise FabricError(
+          f"tile {tile} input {source} at time {time} "
+          "has multiple logical owners"
+        )
+      input_owners[key] = node
     predicate_routes = {}
     holds = {}
     predicated_exec = []
@@ -410,15 +422,20 @@ class OpenCgraDesign:
               f"to output {destination} has multiple logical owners"
             )
           routes[key] = value
-        elif _PREDICATE_ROUTE.match(decision.template):
-          key = (instance.tile, decision.time)
-          previous = predicate_routes.get(key)
-          if previous is not None and previous != decision.node:
-            raise FabricError(
-              f"tile {instance.tile} predicate route at time {decision.time} "
-              "has multiple logical owners"
-            )
-          predicate_routes[key] = decision.node
+          own_input(instance.tile, decision.time, source, decision.node)
+        else:
+          predicate_route = _PREDICATE_ROUTE.match(decision.template)
+          if predicate_route is not None:
+            source = int(predicate_route.group(1))
+            key = (instance.tile, decision.time)
+            previous = predicate_routes.get(key)
+            if previous is not None and previous != decision.node:
+              raise FabricError(
+                f"tile {instance.tile} predicate route at time {decision.time} "
+                "has multiple logical owners"
+              )
+            predicate_routes[key] = decision.node
+            own_input(instance.tile, decision.time, source, decision.node)
       elif instance.kind == "predicate_register":
         delay = int(_HOLD.match(decision.template).group(1))
         key = (instance.tile, decision.time)
@@ -461,6 +478,35 @@ class OpenCgraDesign:
       ):
         raise FabricError(
           f"{decision.instance} buffer conflicts with native FU-output bypass"
+        )
+      if instance.channel_destination >= self.num_mesh_ports:
+        continue
+      x = instance.tile % self.width
+      y = instance.tile // self.width
+      _, dx, dy, _ = _DIRECTIONS[instance.channel_destination]
+      nx, ny = x + dx, y + dy
+      if not (0 <= nx < self.width and 0 <= ny < self.height):
+        raise FabricError(
+          f"{decision.instance}.{decision.template} targets a terminated boundary"
+        )
+      arrival_time = decision.time + (
+        0 if decision.template == "bypass" else 1
+      )
+      neighbor_tile = ny * self.width + nx
+      neighbor_input = _OPPOSITE_INPUT[instance.channel_destination]
+      neighbor_owner = input_owners.get(
+        (neighbor_tile, arrival_time, neighbor_input)
+      )
+      if neighbor_owner is None:
+        raise FabricError(
+          f"{decision.instance}.{decision.template} has no neighbor crossbar "
+          f"consumer at time {arrival_time}"
+        )
+      if neighbor_owner != decision.node:
+        raise FabricError(
+          f"{decision.instance}.{decision.template} logical owner "
+          f"{decision.node} does not match neighbor crossbar owner "
+          f"{neighbor_owner} at time {arrival_time}"
         )
     for key, (_, node) in holds.items():
       route_node = predicate_routes.get(key)

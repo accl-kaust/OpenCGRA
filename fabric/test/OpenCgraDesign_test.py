@@ -194,9 +194,50 @@ def test_conflicting_crossbar_controls_and_impossible_bypass_fail():
     design.lower_mapping(_package(design, predicate_mismatch))
 
 
+def test_mesh_channels_require_neighbor_owner_latency_and_interior_endpoint():
+  design = OpenCgraDesign(width=2, height=1)
+  boundary = (
+    _decision("value", "tile_0_0.crossbar", "in4_to_out0", 0),
+    _decision("value", "tile_0_0.channel_north", "bypass", 0),
+  )
+  with pytest.raises(FabricError, match="terminated boundary"):
+    design.lower_mapping(_package(design, boundary))
+
+  orphan = (
+    _decision("value", "tile_0_0.crossbar", "in4_to_out3", 0),
+    _decision("value", "tile_0_0.channel_east", "bypass", 0),
+  )
+  with pytest.raises(FabricError, match="no neighbor crossbar consumer"):
+    design.lower_mapping(_package(design, orphan))
+
+  wrong_owner = orphan + (
+    _decision("other", "tile_1_0.crossbar", "in2_to_out4", 0),
+  )
+  with pytest.raises(FabricError, match="neighbor crossbar owner other"):
+    design.lower_mapping(_package(design, wrong_owner))
+
+  bypass = orphan + (
+    _decision("value", "tile_1_0.crossbar", "in2_to_out4", 0),
+  )
+  design.lower_mapping(_package(design, bypass))
+
+  buffered_design = OpenCgraDesign(width=3, height=1)
+  buffered = (
+    _decision("value", "tile_1_0.crossbar", "in2_to_out3", 0),
+    _decision("value", "tile_1_0.channel_east", "buffer", 0),
+    _decision("value", "tile_2_0.crossbar", "in2_to_out4", 1),
+  )
+  buffered_design.lower_mapping(_package(buffered_design, buffered))
+  too_early = buffered[:-1] + (
+    _decision("value", "tile_2_0.crossbar", "in2_to_out4", 0),
+  )
+  with pytest.raises(FabricError, match="consumer at time 1"):
+    buffered_design.lower_mapping(_package(buffered_design, too_early))
+
+
 def test_symbolic_mapping_lowers_through_native_ctrl_and_preloads():
   design = OpenCgraDesign(
-    width=1, height=1, contexts=4, data_width=16, data_mem_size=8,
+    width=2, height=1, contexts=4, data_width=16, data_mem_size=8,
     data_preload=(7, -1),
   )
   decisions = (
@@ -206,6 +247,7 @@ def test_symbolic_mapping_lowers_through_native_ctrl_and_preloads():
     ),
     _decision("add-node", "tile_0_0.crossbar", "in4_to_out3", 1),
     _decision("add-node", "tile_0_0.channel_east", "bypass", 1),
+    _decision("add-node", "tile_1_0.crossbar", "in2_to_out4", 1),
   )
   program = design.lower_mapping(_package(design, decisions))
   native = program.native_controls(design.CtrlType)
@@ -239,7 +281,7 @@ _FIR_SCHEDULE = (
   (2, 1, 1, "8", "ADD_CONST_in0", {"constValue": 1}, {
     0: (4, "8"), 4: (4, "8"),
   }, ()),
-  (1, 2, 1, None, None, None, {5: (3, "1"), 6: (1, "6")}, ()),
+  (1, 2, 1, None, None, None, {5: (3, "1"), 6: (1, "0")}, ()),
   (2, 2, 1, "1", "PHI_CONST_in0", {"constValue": 3}, {
     2: (4, "1"), 4: (1, "8"),
   }, ()),

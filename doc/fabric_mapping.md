@@ -74,9 +74,13 @@ immediate operand capabilities remain input-specific `immediates` declarations.
 
 Execution decisions set native `ctrl`, `predicate`, and `fu_in` fields. Crossbar
 routes set `outport`; predicate captures set `predicate_in`. Crossbar and
-channel/storage decisions on one path must retain the same logical owner.
-Multiple symbolic decisions that write different values to one native
-field/context are rejected. Immediate binds remain signed semantic integers in
+channel/storage decisions on one path must retain the same logical owner. Mesh
+bypasses must reach the opposite neighbor input at the same absolute time;
+buffered channels reach it one time later, and terminated-boundary channels are
+rejected. Native stores always select address input 0 while write data may use
+any other FU input. Multiple symbolic decisions that write different values to
+one native field/context are rejected.
+Immediate binds remain signed semantic integers in
 the mapping package and retain their DFG node association in the lowered
 program; the target masks them only when forming its periodic native constant
 queue. Unsupported IDs, missing or extra binds, impossible bypasses, logical

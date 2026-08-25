@@ -10,8 +10,17 @@
 ==========================================
 </pre>
 [![Build Status](https://travis-ci.com/pnnl/OpenCGRA.svg?token=yazoBFLC1ynpzdD4wAEP&branch=master)](https://travis-ci.com/github/pnnl/OpenCGRA)
-
+[![Build Status](https://travis-ci.org/pnnl/OpenCGRA.svg?branch=master)](https://travis-ci.org/pnnl/OpenCGRA)
 OpenCGRA is a parameterizable and powerful CGRA (Coarse-Grained Reconfigurable Arrays) generator to generate synthesizable Verilog for different CGRAs based on user-specified configurations (e.g., CGRA size, type of the computing units in each tile, communication connection, etc.). OpenCGRA uses modular design and standardized interfaces between modules. The configurability and extensibility are maximized by its parametrization system to fit in various research and industrial needs.
+
+Grail architecture boundary
+--------------------------------------------------------
+
+`fabric.OpenCgraDesign` constructs the native RTL, emits `cgra-fabric/1`,
+strictly consumes `cgra-mapping/1`, and lowers symbolic decisions to existing
+`CtrlType` controls and preload queues. See
+[`doc/fabric_mapping.md`](doc/fabric_mapping.md) for the declared architecture,
+failure rules, and loader API.
 
 Docker
 --------------------------------------------------------

@@ -54,9 +54,9 @@ class TileRTL( Component ):
     s.to_mem_wdata   = SendIfcRTL( DataType )
 
     # Components
-    s.element  = FlexibleFuRTL( DataType, PredicateType, CtrlType,
-                                num_fu_inports, num_fu_outports,
-                                data_mem_size, FuList )
+    s.element  = Fu( DataType, PredicateType, CtrlType,
+                     num_fu_inports, num_fu_outports,
+                     data_mem_size, FuList )
     s.const_queue = ConstQueueRTL( DataType, const_list if const_list != None else [DataType(0)])
     s.crossbar = CrossbarRTL( DataType, PredicateType, CtrlType,
                               num_xbar_inports, num_xbar_outports )

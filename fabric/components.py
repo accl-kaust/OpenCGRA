@@ -175,7 +175,7 @@ class RtlFactory:
 @dataclass(frozen=True)
 class ComponentEncoding:
   fragments: Tuple[Tuple[int, Mapping[str, object]], ...]
-  constants: Tuple[Tuple[int, int, int], ...] = ()
+  constants: Tuple[Tuple[str, int, int, int], ...] = ()
 
 
 def _input_selections(operation, input_count, num_inputs):
@@ -339,7 +339,9 @@ def compute_encoder(spec: ComponentSpec, data_width: int):
       }))
       if "constValue" in decision.binds:
         semantic = decision.binds["constValue"]
-        constants.append((decision.time, semantic, semantic & native_mask))
+        constants.append((
+          decision.node, decision.time, semantic, semantic & native_mask,
+        ))
     return ComponentEncoding(tuple(fragments), tuple(constants))
 
   return encode

@@ -63,6 +63,7 @@ class ControlWord:
 
 @dataclass(frozen=True)
 class ConstantRecord:
+  node: str
   tile: int
   time: int
   semantic_value: int

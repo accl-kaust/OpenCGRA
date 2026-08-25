@@ -58,8 +58,10 @@ and `holdN` predicate-register decisions must deliver state to every predicated
 ## Lowering rules
 
 The reader requires the exact `cgra-mapping/1` key set, target-issued instance
-and template IDs, absolute nonnegative times, decimal-string binds, matching
-fingerprint, and matching declared context capacity. `CtrlMemRTL` rotates its
+and template IDs, a nonempty stable DFG `node` on every decision, absolute
+nonnegative times, decimal-string binds, matching fingerprint, and matching
+declared context capacity. Execution decisions name the mapped node; route and
+storage decisions name the logical source/value owner. `CtrlMemRTL` rotates its
 full physical depth and has no active-context register, so `mapping.ii` must
 equal `design.contexts`; absolute times are folded only after validation.
 
@@ -71,13 +73,15 @@ immediate operand capabilities remain input-specific `immediates` declarations.
 
 
 Execution decisions set native `ctrl`, `predicate`, and `fu_in` fields. Crossbar
-routes set `outport`; predicate captures set `predicate_in`. Multiple symbolic
-decisions that write different values to one native field/context are rejected.
-Immediate binds remain signed semantic integers in the mapping package, are
-masked only by the target, and become a periodic native constant queue whose
-period divides the control period. Unsupported IDs, missing or extra binds,
-impossible bypasses, orphan predicate storage, nonempty I/O, context mismatch,
-and preload overflow all fail before RTL construction or execution.
+routes set `outport`; predicate captures set `predicate_in`. Crossbar and
+channel/storage decisions on one path must retain the same logical owner.
+Multiple symbolic decisions that write different values to one native
+field/context are rejected. Immediate binds remain signed semantic integers in
+the mapping package and retain their DFG node association in the lowered
+program; the target masks them only when forming its periodic native constant
+queue. Unsupported IDs, missing or extra binds, impossible bypasses, logical
+owner mismatches, orphan predicate storage, nonempty I/O, context mismatch, and
+preload overflow all fail before RTL construction or execution.
 
 Controllers, launch duration (`control_steps`), loader handshakes, control
 addresses, and packed control bits remain OpenCGRA-private and are not emitted

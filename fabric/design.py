@@ -392,7 +392,7 @@ class OpenCgraDesign:
 
   def _validate_storage_paths(self, decisions):
     routes = {}
-    predicate_routes = set()
+    predicate_routes = {}
     holds = {}
     predicated_exec = []
     for decision in decisions:
@@ -401,12 +401,35 @@ class OpenCgraDesign:
         route = _ROUTE.match(decision.template)
         if route is not None:
           source, destination = map(int, route.groups())
-          routes[(instance.tile, decision.time, destination)] = source
+          key = (instance.tile, decision.time, destination)
+          value = (source, decision.node)
+          previous = routes.get(key)
+          if previous is not None and previous != value:
+            raise FabricError(
+              f"tile {instance.tile} route at time {decision.time} "
+              f"to output {destination} has multiple logical owners"
+            )
+          routes[key] = value
         elif _PREDICATE_ROUTE.match(decision.template):
-          predicate_routes.add((instance.tile, decision.time))
+          key = (instance.tile, decision.time)
+          previous = predicate_routes.get(key)
+          if previous is not None and previous != decision.node:
+            raise FabricError(
+              f"tile {instance.tile} predicate route at time {decision.time} "
+              "has multiple logical owners"
+            )
+          predicate_routes[key] = decision.node
       elif instance.kind == "predicate_register":
         delay = int(_HOLD.match(decision.template).group(1))
-        holds[(instance.tile, decision.time)] = decision.time + delay
+        key = (instance.tile, decision.time)
+        value = (decision.time + delay, decision.node)
+        previous = holds.get(key)
+        if previous is not None and previous != value:
+          raise FabricError(
+            f"tile {instance.tile} predicate hold at time {decision.time} "
+            "has multiple logical owners"
+          )
+        holds[key] = value
       elif instance.kind == "fu" and decision.template.startswith(("PHI_", "PHI_CONST_")):
         predicated_exec.append((instance.tile, decision.time, decision.template))
 
@@ -414,10 +437,18 @@ class OpenCgraDesign:
       instance = self._instances[decision.instance]
       if instance.kind != "channel":
         continue
-      source = routes.get((instance.tile, decision.time, instance.channel_destination))
-      if source is None:
+      route = routes.get(
+        (instance.tile, decision.time, instance.channel_destination)
+      )
+      if route is None:
         raise FabricError(
           f"{decision.instance}.{decision.template} has no matching crossbar route"
+        )
+      source, route_node = route
+      if route_node != decision.node:
+        raise FabricError(
+          f"{decision.instance}.{decision.template} logical owner "
+          f"{decision.node} does not match crossbar owner {route_node}"
         )
       if decision.template == "bypass" and source < self.num_mesh_ports:
         raise FabricError(
@@ -431,13 +462,20 @@ class OpenCgraDesign:
         raise FabricError(
           f"{decision.instance} buffer conflicts with native FU-output bypass"
         )
-    for key in holds:
-      if key not in predicate_routes:
+    for key, (_, node) in holds.items():
+      route_node = predicate_routes.get(key)
+      if route_node is None:
         tile, time = key
         raise FabricError(
           f"tile {tile} predicate hold at time {time} has no crossbar predicate capture"
         )
-    delivered = {(tile, output) for (tile, _), output in holds.items()}
+      if route_node != node:
+        tile, time = key
+        raise FabricError(
+          f"tile {tile} predicate hold at time {time} logical owner {node} "
+          f"does not match crossbar owner {route_node}"
+        )
+    delivered = {(tile, output) for (tile, _), (output, _) in holds.items()}
     for tile, time, template in predicated_exec:
       if (tile, time) not in delivered:
         raise FabricError(
@@ -550,8 +588,8 @@ class OpenCgraDesign:
         for slot, fields in encoded.fragments:
           claim(instance_id, instance.tile, slot, fields)
         constants.extend(
-          ConstantRecord(instance.tile, time, semantic, native)
-          for time, semantic, native in encoded.constants
+          ConstantRecord(node, instance.tile, time, semantic, native)
+          for node, time, semantic, native in encoded.constants
         )
       elif instance.kind == "crossbar":
         for decision in decisions:
@@ -576,7 +614,8 @@ class OpenCgraDesign:
           fields, f"tile {tile} slot {slot}",
         )
     constants = tuple(sorted(
-      constants, key=lambda item: (item.tile, item.time, item.encoded_value),
+      constants,
+      key=lambda item: (item.tile, item.time, item.node, item.encoded_value),
     ))
     return NativeProgram(
       self.fingerprint,

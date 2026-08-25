@@ -39,6 +39,20 @@ def _decision(node, instance, template, time, binds=None):
 def test_component_contracts_cover_native_fu_classes():
   assert assert_component_conformance()
 
+
+def test_parallel_fu_elaborates_through_native_flexible_wrapper():
+  design = OpenCgraDesign(
+    width=1,
+    height=1,
+    fu_components=(
+      "fu.single.MemUnitRTL.MemUnitRTL",
+      "fu.double.PrlMulAdderRTL.PrlMulAdderRTL",
+    ),
+  )
+  rtl = design.rtl()
+  rtl.elaborate()
+  rtl.apply(SimulationPass())
+
 def test_direct_binds_emit_explicit_sources_and_reject_legacy_strings():
   literal = Template(
     "literal", "exec", "CONST",

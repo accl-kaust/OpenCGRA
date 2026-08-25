@@ -200,6 +200,10 @@ def _operation_templates(
       f"{operation} needs {output_count} outputs but FlexibleFuRTL exposes {num_outputs}"
     )
   selections = _input_selections(operation, input_count, num_inputs)
+  if operation == "STR":
+    # MemUnitRTL selects write data through fu_in[1], but its address payload
+    # is natively wired to recv_in[0].
+    selections = tuple((0, index) for index in range(1, num_inputs))
   if fixed_inputs is not None:
     if len(fixed_inputs) != input_count or any(
       index < 0 or index >= num_inputs for index in fixed_inputs

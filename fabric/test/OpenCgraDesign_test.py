@@ -131,6 +131,10 @@ def test_unsupported_operation_and_missing_bind_fail_before_execution():
     design.lower_mapping(_package(design, (
       _decision("missing-bind", "tile_0_0.fu", "ADD_CONST_in0", 0),
     )))
+  with pytest.raises(FabricError, match="has no template STR_in1_in0"):
+    design.lower_mapping(_package(design, (
+      _decision("store", "tile_0_0.fu", "STR_in1_in0", 0),
+    )))
 
 
 def test_fingerprint_context_and_native_period_must_match():

@@ -65,27 +65,31 @@ storage decisions name the logical source/value owner. `CtrlMemRTL` rotates its
 full physical depth and has no active-context register, so `mapping.ii` must
 equal `design.contexts`; absolute times are folded only after validation.
 
-Direct template binds use source objects, never legacy strings:
-`{"name":"constValue","source":"node_literal"}` or
-`{"name":"tripCount","source":"node_parameter","parameter":"trip_count"}`.
-Literal sources prohibit `parameter`; parameter sources require it. Native
-immediate operand capabilities remain input-specific `immediates` declarations.
+The schema supports explicitly sourced direct binds, but OpenCGRA execution
+templates do not use them. Native immediate operand capabilities are declared
+only as input-specific `immediates`, so Grail resolves them from literal operand
+nodes rather than treating the mapped arithmetic node as a literal.
 
 
-Execution decisions set native `ctrl`, `predicate`, and `fu_in` fields. Crossbar
-routes set `outport`; predicate captures set `predicate_in`. Crossbar and
-channel/storage decisions on one path must retain the same logical owner. Mesh
-bypasses must reach the opposite neighbor input at the same absolute time;
-buffered channels reach it one time later, and terminated-boundary channels are
-rejected. Native stores always select address input 0 while write data may use
-any other FU input. Multiple symbolic decisions that write different values to
-one native field/context are rejected.
-Immediate binds remain signed semantic integers in
-the mapping package and retain their DFG node association in the lowered
-program; the target masks them only when forming its periodic native constant
-queue. Unsupported IDs, missing or extra binds, impossible bypasses, logical
-owner mismatches, orphan predicate storage, nonempty I/O, context mismatch, and
-preload overflow all fail before RTL construction or execution.
+Execution decisions set native `ctrl`, `predicate`, and `fu_in` fields. PHI
+templates expose the native predicate pin as a routable input dependency.
+Crossbar routes set `outport`; predicate captures set `predicate_in`. An FU
+output route must originate at a matching execution and a semantic output that
+the selected template actually exposes. Crossbar and channel/storage decisions
+on one path must retain the same logical owner. Mesh bypasses must reach the
+opposite neighbor input at the same absolute time; buffered channels reach it
+one time later, and terminated-boundary channels are rejected. Native stores
+always select address input 0 while write data may use any other FU input.
+Multiple symbolic decisions that write different values to one native
+field/context are rejected.
+
+Immediate values remain signed semantic integers and retain their DFG node
+association in the lowered program. The target masks values only when forming
+its native queue and orders that queue by actual FU-output dequeue events in
+absolute mapping time, not by physical control-slot number. Unsupported IDs,
+missing or extra binds, impossible bypasses, logical-owner mismatches, orphan
+predicate storage, nonempty I/O, context mismatch, and preload overflow all
+fail before RTL construction or execution.
 
 Controllers, launch duration (`control_steps`), loader handshakes, control
 addresses, and packed control bits remain OpenCGRA-private and are not emitted

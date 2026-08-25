@@ -50,6 +50,8 @@ class MemUnitRTL( Component ):
         s.recv_in[i].rdy = b1( 0 )
 
       s.recv_predicate.rdy = b1( 0 )
+      s.recv_const.rdy = b1( 0 )
+      s.recv_opt.rdy = b1( 0 )
 
       if s.recv_opt.en:
         if s.recv_opt.msg.fu_in[0] != FuInType( 0 ):
@@ -105,6 +107,9 @@ class MemUnitRTL( Component ):
         s.to_mem_waddr.en  = s.recv_in[in0].en
         s.to_mem_wdata.msg = s.recv_in[in1].msg
         s.to_mem_wdata.en  = s.recv_in[in1].en
+        # Stores are outputless: accept their control through the memory write
+        # handshake rather than relying on an unrelated FU output sink.
+        s.recv_opt.rdy = s.to_mem_waddr.rdy and s.to_mem_wdata.rdy
         s.send_out[0].en   = b1( 0 )
         s.send_out[0].msg  = s.from_mem_rdata.msg
         s.send_out[0].msg.predicate = s.recv_in[in0].msg.predicate and\

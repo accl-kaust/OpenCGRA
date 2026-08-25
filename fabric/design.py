@@ -160,6 +160,8 @@ class OpenCgraDesign:
       self.num_fu_inputs,
       self.num_fu_outputs,
     )
+    full_fu_encoder = compute_encoder(full_fu, self.data_width)
+    interior_fu_encoder = compute_encoder(interior_fu, self.data_width)
     crossbar = crossbar_spec(
       self.num_xbar_inputs, self.num_xbar_outputs, self.data_width,
     )
@@ -198,10 +200,8 @@ class OpenCgraDesign:
         prefix = f"tile_{x}_{y}"
         attrs = {"x": x, "y": y, "tile": tile}
         tile_fu = full_fu if x == 0 else interior_fu
-        add(
-          prefix + ".fu", tile_fu, tile, "fu", attrs,
-          compute_encoder(tile_fu, self.data_width),
-        )
+        tile_encoder = full_fu_encoder if x == 0 else interior_fu_encoder
+        add(prefix + ".fu", tile_fu, tile, "fu", attrs, tile_encoder)
         add(prefix + ".crossbar", crossbar, tile, "crossbar", attrs)
         add(
           prefix + ".predicate_register", predicate_register, tile,
@@ -338,11 +338,11 @@ class OpenCgraDesign:
         len(words) != self.contexts for words in program.controls.values()
       ):
         raise FabricError("native program control image conflicts with OpenCGRA tiles")
-      if set(program.constant_preloads) != expected_tiles or any(
-        not values or self.contexts % len(values)
-        for values in program.constant_preloads.values()
+      if (
+        set(program.constant_preloads) != expected_tiles
+        or any(not values for values in program.constant_preloads.values())
       ):
-        raise FabricError("native program constant queues conflict with context period")
+        raise FabricError("native program constant queues are incomplete")
       if program.data_preload != self._data_preload:
         raise FabricError("native program data preload conflicts with OpenCGRA design")
       constant_messages = program.constant_messages(self.DataType)
@@ -393,6 +393,17 @@ class OpenCgraDesign:
 
   def _validate_storage_paths(self, decisions):
     routes = {}
+    executions = {}
+    for decision in decisions:
+      instance = self._instances[decision.instance]
+      if instance.kind != "fu":
+        continue
+      template = next(
+        item for item in instance.spec.templates if item.id == decision.template
+      )
+      executions[(instance.tile, decision.time)] = (
+        decision.node, len(template.outputs),
+      )
     input_owners = {}
 
     def own_input(tile, time, source, node):
@@ -404,6 +415,21 @@ class OpenCgraDesign:
           "has multiple logical owners"
         )
       input_owners[key] = node
+
+    def validate_fu_output(tile, time, source, node):
+      if source < self.num_mesh_ports:
+        return
+      execution = executions.get((tile, time))
+      if execution is None or execution[0] != node:
+        raise FabricError(
+          f"tile {tile} output route at time {time} "
+          f"has no execution for logical owner {node}"
+        )
+      output = source - self.num_mesh_ports
+      if output >= execution[1]:
+        raise FabricError(
+          f"tile {tile} execution {node} does not expose output {output}"
+        )
     predicate_routes = {}
     holds = {}
     predicated_exec = []
@@ -423,6 +449,9 @@ class OpenCgraDesign:
             )
           routes[key] = value
           own_input(instance.tile, decision.time, source, decision.node)
+          validate_fu_output(
+            instance.tile, decision.time, source, decision.node,
+          )
         else:
           predicate_route = _PREDICATE_ROUTE.match(decision.template)
           if predicate_route is not None:
@@ -436,6 +465,9 @@ class OpenCgraDesign:
               )
             predicate_routes[key] = decision.node
             own_input(instance.tile, decision.time, source, decision.node)
+            validate_fu_output(
+              instance.tile, decision.time, source, decision.node,
+            )
       elif instance.kind == "predicate_register":
         delay = int(_HOLD.match(decision.template).group(1))
         key = (instance.tile, decision.time)
@@ -450,6 +482,7 @@ class OpenCgraDesign:
       elif instance.kind == "fu" and decision.template.startswith(("PHI_", "PHI_CONST_")):
         predicated_exec.append((instance.tile, decision.time, decision.template))
 
+    delivered_inputs = {}
     for decision in decisions:
       instance = self._instances[decision.instance]
       if instance.kind != "channel":
@@ -494,9 +527,8 @@ class OpenCgraDesign:
       )
       neighbor_tile = ny * self.width + nx
       neighbor_input = _OPPOSITE_INPUT[instance.channel_destination]
-      neighbor_owner = input_owners.get(
-        (neighbor_tile, arrival_time, neighbor_input)
-      )
+      neighbor_key = (neighbor_tile, arrival_time, neighbor_input)
+      neighbor_owner = input_owners.get(neighbor_key)
       if neighbor_owner is None:
         raise FabricError(
           f"{decision.instance}.{decision.template} has no neighbor crossbar "
@@ -508,6 +540,32 @@ class OpenCgraDesign:
           f"{decision.node} does not match neighbor crossbar owner "
           f"{neighbor_owner} at time {arrival_time}"
         )
+      previous = delivered_inputs.get(neighbor_key, decision.node)
+      if previous != decision.node:
+        raise FabricError(
+          f"tile {neighbor_tile} mesh input {neighbor_input} at time "
+          f"{arrival_time} has multiple physical producers"
+        )
+      delivered_inputs[neighbor_key] = decision.node
+
+    for key, node in input_owners.items():
+      _, _, source = key
+      if source >= self.num_mesh_ports:
+        continue
+      delivered_node = delivered_inputs.get(key)
+      if delivered_node is None:
+        tile, time, _ = key
+        raise FabricError(
+          f"tile {tile} mesh input {source} at time {time} "
+          "has no upstream channel"
+        )
+      if delivered_node != node:
+        tile, time, _ = key
+        raise FabricError(
+          f"tile {tile} mesh input {source} at time {time} logical owner "
+          f"{node} does not match upstream owner {delivered_node}"
+        )
+
     for key, (_, node) in holds.items():
       route_node = predicate_routes.get(key)
       if route_node is None:
@@ -528,36 +586,51 @@ class OpenCgraDesign:
           f"tile {tile} {template} at time {time} has no predicate state delivery"
         )
 
-  def _constant_preloads(self, constants, ii):
-    by_tile = {tile: [] for tile in range(self.width * self.height)}
+  def _constant_preloads(self, constants, decisions, ii):
+    dequeue_slots = {
+      tile: {} for tile in range(self.width * self.height)
+    }
+    for decision in decisions:
+      instance = self._instances[decision.instance]
+      if instance.kind != "crossbar":
+        continue
+      route = _ROUTE.match(decision.template)
+      if route is None:
+        continue
+      source = int(route.group(1))
+      if source >= self.num_mesh_ports:
+        slot = decision.time % ii
+        previous = dequeue_slots[instance.tile].get(slot, decision.time)
+        dequeue_slots[instance.tile][slot] = min(previous, decision.time)
+
+    by_tile = {
+      tile: {} for tile in range(self.width * self.height)
+    }
     for record in constants:
-      by_tile[record.tile].append((record.time % ii, record.encoded_value))
+      slot = record.time % ii
+      if slot not in dequeue_slots[record.tile]:
+        raise FabricError(
+          f"tile {record.tile} immediate at time {record.time} "
+          "has no native constant dequeue"
+        )
+      previous = by_tile[record.tile].get(slot, record.encoded_value)
+      if previous != record.encoded_value:
+        raise FabricError(
+          f"tile {record.tile} has conflicting constants in slot {slot}"
+        )
+      by_tile[record.tile][slot] = record.encoded_value
+
     result = {}
     for tile, assignments in by_tile.items():
       if not assignments:
         result[tile] = (0,)
         continue
-      period = None
-      values = None
-      for candidate in range(1, ii + 1):
-        if ii % candidate:
-          continue
-        selected = {}
-        conflict = False
-        for slot, value in assignments:
-          key = slot % candidate
-          previous = selected.get(key, value)
-          if previous != value:
-            conflict = True
-            break
-          selected[key] = value
-        if not conflict:
-          period = candidate
-          values = tuple(selected.get(index, 0) for index in range(candidate))
-          break
-      if period is None:
-        raise FabricError(f"tile {tile} constants cannot form a native periodic queue")
-      result[tile] = values
+      ordered_slots = sorted(
+        dequeue_slots[tile], key=dequeue_slots[tile].get,
+      )
+      result[tile] = tuple(
+        assignments.get(slot, 0) for slot in ordered_slots
+      )
     return result
 
   def lower_mapping(self, mapping: Union[MappingPackage, str, Path, Mapping]):
@@ -668,7 +741,7 @@ class OpenCgraDesign:
       mapping.ii,
       self.contexts,
       {tile: tuple(words) for tile, words in controls.items()},
-      self._constant_preloads(constants, mapping.ii),
+      self._constant_preloads(constants, mapping.decisions, mapping.ii),
       self._data_preload,
       constants,
       mapping.io,

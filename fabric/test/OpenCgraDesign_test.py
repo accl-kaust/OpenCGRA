@@ -8,11 +8,13 @@ from pymtl3.stdlib.test.test_srcs import TestSrcRTL
 
 from ...cgra.CGRAFL import CGRAFL
 from ...cgra.CGRARTL import CGRARTL
+from ...fu.single.MemUnitRTL import MemUnitRTL
 from ...lib.dfg_helper import DFG
 from ..components import assert_component_conformance
 from ..design import OpenCgraDesign
-from ..mapping import MappingPackage
+from ..mapping import MappingDecision, MappingPackage
 from ..model import FabricError, SemanticBind, Template
+from ..program import ControlWord
 
 
 def _package(design, decisions=(), *, fabric=None, ii=None, contexts=None):
@@ -40,18 +42,70 @@ def test_component_contracts_cover_native_fu_classes():
   assert assert_component_conformance()
 
 
-def test_parallel_fu_elaborates_through_native_flexible_wrapper():
-  design = OpenCgraDesign(
-    width=1,
-    height=1,
-    fu_components=(
-      "fu.single.MemUnitRTL.MemUnitRTL",
-      "fu.double.PrlMulAdderRTL.PrlMulAdderRTL",
-    ),
-  )
-  rtl = design.rtl()
-  rtl.elaborate()
-  rtl.apply(SimulationPass())
+def test_predicated_templates_expose_routable_predicate_dependency():
+  design = OpenCgraDesign(width=1, height=1)
+  templates = {
+    template.id: template
+    for template in design._instances["tile_0_0.fu"].spec.templates
+  }
+  assert ("predicate", 0) in templates["PHI_in0_in1"].inputs
+  assert ("predicate", 0) in templates["PHI_CONST_in0"].inputs
+
+
+class _OutputlessStoreHarness(Component):
+  def construct(s, design):
+    native = ControlWord(
+      ctrl=13,
+      fu_in=(1, 2, 0, 0),
+      outport=(0,) * design.num_xbar_outputs,
+      predicate_in=(0,) * design.num_xbar_inputs,
+    ).to_ctrl(design.CtrlType)
+    s.control = TestSrcRTL(design.CtrlType, [native])
+    s.inputs = [
+      TestSrcRTL(design.DataType, [design.DataType(index + 3, 1)])
+      for index in range(design.num_fu_inputs)
+    ]
+    s.dut = MemUnitRTL(
+      design.DataType, design.PredicateType, design.CtrlType,
+      design.num_fu_inputs, design.num_fu_outputs, design.data_mem_size,
+    )
+    connect(s.control.send, s.dut.recv_opt)
+    for index, source in enumerate(s.inputs):
+      connect(source.send, s.dut.recv_in[index])
+      s.dut.recv_in_count[index] //= 1
+    s.dut.recv_predicate.msg //= design.PredicateType(0, 0)
+    s.dut.recv_predicate.en //= 0
+    s.dut.recv_const.msg //= design.DataType(0, 0)
+    s.dut.recv_const.en //= 0
+    for port in s.dut.send_out:
+      port.rdy //= 0
+    s.dut.to_mem_raddr.rdy //= 1
+    s.dut.from_mem_rdata.msg //= design.DataType(0, 0)
+    s.dut.from_mem_rdata.en //= 0
+    s.dut.to_mem_waddr.rdy //= 1
+    s.dut.to_mem_wdata.rdy //= 1
+
+
+def test_outputless_store_accepts_control_without_output_sink():
+  harness = _OutputlessStoreHarness(OpenCgraDesign(width=1, height=1))
+  harness.elaborate()
+  harness.apply(SimulationPass())
+  harness.sim_reset()
+  harness.tick()
+  assert harness.control.done()
+  assert all(source.done() for source in harness.inputs[:2])
+
+
+def test_parallel_four_input_two_output_fu_is_not_misadvertised_as_mul_add():
+  with pytest.raises(FabricError, match="unsupported OpenCGRA FU components"):
+    OpenCgraDesign(
+      width=1,
+      height=1,
+      fu_components=(
+        "fu.single.MemUnitRTL.MemUnitRTL",
+        "fu.double.PrlMulAdderRTL.PrlMulAdderRTL",
+      ),
+    )
 
 def test_direct_binds_emit_explicit_sources_and_reject_legacy_strings():
   literal = Template(
@@ -77,6 +131,15 @@ def test_direct_binds_emit_explicit_sources_and_reject_legacy_strings():
   with pytest.raises(FabricError, match="prohibits parameter"):
     SemanticBind("constValue", "node_literal", "legacy")
 
+  native_templates = OpenCgraDesign(
+    width=1, height=1,
+  )._instances["tile_0_0.fu"].spec.templates
+  assert all(not template.binds for template in native_templates)
+  immediate = next(
+    template for template in native_templates if template.id == "ADD_CONST_in0"
+  )
+  assert immediate.immediates == (("imm_constValue", "constValue"),)
+
 
 def test_design_is_single_structural_authority():
   design = OpenCgraDesign(
@@ -91,6 +154,14 @@ def test_design_is_single_structural_authority():
   assert document["attrs"]["memory_column"] == 0
   assert document["attrs"]["boundary"] == "terminated"
   assert isinstance(design.rtl(), CGRARTL)
+  assert (
+    design._instances["tile_0_0.fu"].encoder
+    is design._instances["tile_0_1.fu"].encoder
+  )
+  assert (
+    design._instances["tile_1_0.fu"].encoder
+    is design._instances["tile_2_1.fu"].encoder
+  )
 
 def test_preload_cannot_diverge_between_program_and_rtl():
   first = OpenCgraDesign(width=1, height=1, data_preload=(1,))
@@ -135,6 +206,21 @@ def test_decision_identity_includes_stable_dfg_node():
     MappingPackage.from_dict(_package(design, (left, left)))
 
 
+def test_direct_mapping_constructors_enforce_wire_invariants():
+  design = OpenCgraDesign(width=1, height=1)
+  with pytest.raises(FabricError, match="node must be a nonempty string"):
+    MappingDecision("", "tile_0_0.fu", "ADD_in0_in1", 0)
+  with pytest.raises(FabricError, match="ii 5 exceeds declared context capacity 4"):
+    MappingPackage(
+      design.fingerprint,
+      5,
+      4,
+      (),
+      (),
+      {"generator": "Grail.emit_mapping/1", "dfg": "direct"},
+    )
+
+
 def test_unsupported_operation_and_missing_bind_fail_before_execution():
   design = OpenCgraDesign(width=1, height=1)
   with pytest.raises(FabricError, match="has no template DIV_CONST_in0"):
@@ -176,10 +262,20 @@ def test_conflicting_crossbar_controls_and_impossible_bypass_fail():
     _decision("value", "tile_0_0.crossbar", "in0_to_out3", 0),
     _decision("value", "tile_0_0.channel_east", "bypass", 0),
   )
+
+  ambiguous_output = (
+    _decision("add", "tile_0_0.fu", "ADD_in0_in1", 0),
+    _decision("add", "tile_0_0.crossbar", "in5_to_out3", 0),
+    _decision("add", "tile_0_0.channel_east", "bypass", 0),
+    _decision("add", "tile_1_0.crossbar", "in2_to_out4", 0),
+  )
+  with pytest.raises(FabricError, match="does not expose output 1"):
+    design.lower_mapping(_package(design, ambiguous_output))
   with pytest.raises(FabricError, match="bypass requires an FU-output source"):
     design.lower_mapping(_package(design, impossible))
 
   owner_mismatch = (
+    _decision("producer", "tile_0_0.fu", "ADD_in0_in1", 0),
     _decision("producer", "tile_0_0.crossbar", "in4_to_out3", 0),
     _decision("other", "tile_0_0.channel_east", "bypass", 0),
   )
@@ -187,6 +283,7 @@ def test_conflicting_crossbar_controls_and_impossible_bypass_fail():
     design.lower_mapping(_package(design, owner_mismatch))
 
   predicate_mismatch = (
+    _decision("condition", "tile_0_0.fu", "ADD_in0_in1", 0),
     _decision("condition", "tile_0_0.crossbar", "in4_to_predicate", 0),
     _decision("other", "tile_0_0.predicate_register", "hold1", 0),
   )
@@ -194,9 +291,27 @@ def test_conflicting_crossbar_controls_and_impossible_bypass_fail():
     design.lower_mapping(_package(design, predicate_mismatch))
 
 
+def test_constant_preload_phase_follows_native_dequeue_events():
+  design = OpenCgraDesign(width=2, height=1, contexts=4)
+  decisions = []
+  for time, value in ((1, 11), (3, 33)):
+    decisions.extend((
+      _decision(
+        f"add-{time}", "tile_0_0.fu", "ADD_CONST_in0", time,
+        {"constValue": value},
+      ),
+      _decision(f"add-{time}", "tile_0_0.crossbar", "in4_to_out3", time),
+      _decision(f"add-{time}", "tile_0_0.channel_east", "bypass", time),
+      _decision(f"add-{time}", "tile_1_0.crossbar", "in2_to_out4", time),
+    ))
+  program = design.lower_mapping(_package(design, decisions))
+  assert program.constant_preloads[0] == (11, 33)
+
+
 def test_mesh_channels_require_neighbor_owner_latency_and_interior_endpoint():
   design = OpenCgraDesign(width=2, height=1)
   boundary = (
+    _decision("value", "tile_0_0.fu", "ADD_in0_in1", 0),
     _decision("value", "tile_0_0.crossbar", "in4_to_out0", 0),
     _decision("value", "tile_0_0.channel_north", "bypass", 0),
   )
@@ -204,6 +319,7 @@ def test_mesh_channels_require_neighbor_owner_latency_and_interior_endpoint():
     design.lower_mapping(_package(design, boundary))
 
   orphan = (
+    _decision("value", "tile_0_0.fu", "ADD_in0_in1", 0),
     _decision("value", "tile_0_0.crossbar", "in4_to_out3", 0),
     _decision("value", "tile_0_0.channel_east", "bypass", 0),
   )
@@ -223,6 +339,9 @@ def test_mesh_channels_require_neighbor_owner_latency_and_interior_endpoint():
 
   buffered_design = OpenCgraDesign(width=3, height=1)
   buffered = (
+    _decision("value", "tile_0_0.fu", "ADD_in0_in1", 0),
+    _decision("value", "tile_0_0.crossbar", "in4_to_out3", 0),
+    _decision("value", "tile_0_0.channel_east", "bypass", 0),
     _decision("value", "tile_1_0.crossbar", "in2_to_out3", 0),
     _decision("value", "tile_1_0.channel_east", "buffer", 0),
     _decision("value", "tile_2_0.crossbar", "in2_to_out4", 1),

@@ -44,6 +44,21 @@ class MappingDecision:
   time: int
   binds: Mapping[str, int] = field(default_factory=dict)
 
+  def __post_init__(self):
+    _string(self.node, "node")
+    _string(self.instance, "instance")
+    _string(self.template, "template")
+    _integer(self.time, "time")
+    if not isinstance(self.binds, Mapping):
+      raise FabricError("binds must be an object")
+    normalized = {}
+    for name, value in self.binds.items():
+      key = _string(name, "binds key")
+      if isinstance(value, bool) or not isinstance(value, int):
+        raise FabricError(f"binds.{key} must be an integer")
+      normalized[key] = value
+    object.__setattr__(self, "binds", normalized)
+
 
 @dataclass(frozen=True)
 class MappingIO:
@@ -51,6 +66,13 @@ class MappingIO:
   instance: str
   time: int
   direction: str
+
+  def __post_init__(self):
+    _string(self.node, "io.node")
+    _string(self.instance, "io.instance")
+    _integer(self.time, "io.time")
+    if self.direction not in ("input", "output"):
+      raise FabricError("io.direction must be input or output")
 
 
 @dataclass(frozen=True)
@@ -61,6 +83,45 @@ class MappingPackage:
   decisions: Tuple[MappingDecision, ...]
   io: Tuple[MappingIO, ...]
   provenance: Mapping[str, Any]
+
+  def __post_init__(self):
+    _string(self.fabric, "fabric")
+    _integer(self.ii, "ii", 1)
+    _integer(self.contexts, "contexts", 1)
+    if self.ii > self.contexts:
+      raise FabricError(
+        f"ii {self.ii} exceeds declared context capacity {self.contexts}"
+      )
+    if (
+      not isinstance(self.decisions, tuple)
+      or any(not isinstance(item, MappingDecision) for item in self.decisions)
+    ):
+      raise FabricError("decisions must be a tuple of MappingDecision")
+    if (
+      not isinstance(self.io, tuple)
+      or any(not isinstance(item, MappingIO) for item in self.io)
+    ):
+      raise FabricError("io must be a tuple of MappingIO")
+    if not isinstance(self.provenance, Mapping) or set(self.provenance) != {
+      "generator", "dfg",
+    }:
+      raise FabricError("provenance must contain exactly generator and dfg")
+    _string(self.provenance["generator"], "provenance.generator")
+    _string(self.provenance["dfg"], "provenance.dfg")
+    if self.provenance["generator"] != "Grail.emit_mapping/1":
+      raise FabricError("provenance.generator must be Grail.emit_mapping/1")
+    seen = set()
+    for decision in self.decisions:
+      identity = (
+        decision.node,
+        decision.instance,
+        decision.template,
+        decision.time,
+        tuple(sorted(decision.binds.items())),
+      )
+      if identity in seen:
+        raise FabricError("decisions duplicate a committed decision")
+      seen.add(identity)
 
   @classmethod
   def from_dict(cls, document):

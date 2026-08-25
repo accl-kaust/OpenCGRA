@@ -59,7 +59,6 @@ COMPONENT_OPERATIONS = {
   "fu.single.RetRTL.RetRTL": ("RET",),
   "fu.single.SelRTL.SelRTL": ("SEL",),
   "fu.single.ShifterRTL.ShifterRTL": ("LLS", "LRS"),
-  "fu.double.PrlMulAdderRTL.PrlMulAdderRTL": ("MUL_ADD", "MUL_SUB"),
   "fu.double.SeqMulAdderRTL.SeqMulAdderRTL": (
     "MUL_ADD", "MUL_CONST", "MUL_CONST_ADD", "MUL_SUB",
   ),
@@ -116,17 +115,11 @@ SIGNATURES = {
   "MUL_SUB_LRS": (4, 1),
 }
 COMPONENT_SIGNATURES = {
-  "fu.double.PrlMulAdderRTL.PrlMulAdderRTL": {
-    "MUL_ADD": (4, 2), "MUL_SUB": (4, 2),
-  },
   "fu.triple.ThreeMulAdderShifterRTL.ThreeMulAdderShifterRTL": {
     "MUL_ADD_LLS": (4, 2), "MUL_SUB_LLS": (4, 2), "MUL_SUB_LRS": (4, 2),
   },
 }
 COMPONENT_INPUT_INDICES = {
-  "fu.double.PrlMulAdderRTL.PrlMulAdderRTL": {
-    "MUL_ADD": (0, 1, 2, 3), "MUL_SUB": (0, 1, 2, 3),
-  },
   "fu.double.SeqMulAdderRTL.SeqMulAdderRTL": {
     "MUL_ADD": (0, 1, 2),
     "MUL_CONST": (0,),
@@ -219,11 +212,11 @@ def _operation_templates(
     if operation in IMMEDIATE_OPERATIONS:
       inputs += (("imm_constValue", 0),)
       immediates = (("imm_constValue", "constValue"),)
+    if operation in PREDICATED_OPERATIONS:
+      inputs += (("predicate", 0),)
     outputs = tuple((f"out{index}", 0) for index in range(output_count))
     allocations = [Allocation("issue", at=0)]
     allocations.extend(Allocation(pin, at=dt) for pin, dt in inputs + outputs)
-    if operation in PREDICATED_OPERATIONS:
-      allocations.append(Allocation("predicate", at=0))
     if operation in _MEMORY_OPERATIONS:
       if operation in ("LD", "LD_CONST"):
         allocations.extend((

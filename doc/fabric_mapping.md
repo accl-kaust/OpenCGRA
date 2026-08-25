@@ -1,0 +1,84 @@
+# Grail mapping boundary
+
+`fabric.OpenCgraDesign` is the authority for one native OpenCGRA instance. Its
+parameters construct `CGRARTL`, produce the structural `cgra-fabric/1`
+document, define `CtrlType`, and lower a matching `cgra-mapping/1` package.
+Callers cannot override the RTL dimensions, context memory, data width, memory
+depth, FU list, or preload image independently.
+
+```python
+from OpenCGRA.fabric import MappingPackage, OpenCgraDesign
+
+design = OpenCgraDesign(
+  width=4, height=4, contexts=4, data_width=16,
+  data_mem_size=100, data_preload=(5,) * 100,
+)
+design.write_fabric("opencgra-fabric.json")
+program = design.lower_mapping(MappingPackage.read("mapping.json"))
+rtl = design.rtl(program)
+writes = program.control_writes(design.CtrlType, design.AddrType)
+```
+
+`writes[tile]` contains `(control-memory address, CtrlType)` pairs for the
+existing `recv_waddr`/`recv_wopt` loader ports. `design.rtl(program)` installs
+the program's constant queues and the design-owned `DataMemRTL` preload.
+`packed_controls` is available for inspection, but only `ControlWord.to_ctrl`
+owns the native bitstruct conversion.
+
+## Declared hardware
+
+Each tile exposes one `FlexibleFuRTL`, its 6-input/8-output `CrossbarRTL`, four
+mesh channels, four FU-input channels, and one predicate `RegisterRTL`. Mesh
+neighbors follow native north/south/west/east wiring. Boundary receive pins and
+sends are terminated exactly as in `CGRARTL`; therefore mapping packages with
+external I/O records are rejected. Column 0 owns the `MemUnitRTL` connections
+to the shared, height-port `DataMemRTL`; memory operations are absent from all
+other tile FU types.
+
+Native FU input selection is explicit in stable template IDs such as
+`ADD_in0_in1` and `ADD_CONST_in2`. The declared contracts cover every operation
+implemented by the selectable single, double, and triple FU classes:
+
+- arithmetic and logic: `PAS`, `ADD`, `ADD_CONST`, `INC`, `SUB`, `MUL`,
+  `MUL_CONST`, `DIV`, `AND`, `OR`, `XOR`, `NOT`, `LLS`, and `LRS`;
+- compare/control: `EQ`, `EQ_CONST`, native `LE` (semantic `LT`), `PHI`,
+  `PHI_CONST`, `SEL`, `BRH`, `BRH_START`, and `RET`;
+- memory: `LD`, `LD_CONST`, and `STR` on column 0;
+- fused native units: `MUL_ADD`, `MUL_CONST_ADD`, `MUL_SUB`, `MUL_LLS`,
+  `MUL_LRS`, `MUL_ADD_LLS`, `MUL_SUB_LLS`, and `MUL_SUB_LRS` when their owning
+  RTL class is present in `fu_components`.
+
+Operations are combinational at the FU boundary. Normal `ChannelRTL` traversal
+has one-cycle latency and two-entry storage. The native zero-cycle bypass is
+declared only for FU-output-to-mesh routes; inconsistent channel/crossbar
+choices fail during lowering. Predicate captures are explicit crossbar routes,
+and `holdN` predicate-register decisions must deliver state to every predicated
+`PHI` execution.
+
+## Lowering rules
+
+The reader requires the exact `cgra-mapping/1` key set, target-issued instance
+and template IDs, absolute nonnegative times, decimal-string binds, matching
+fingerprint, and matching declared context capacity. `CtrlMemRTL` rotates its
+full physical depth and has no active-context register, so `mapping.ii` must
+equal `design.contexts`; absolute times are folded only after validation.
+
+Direct template binds use source objects, never legacy strings:
+`{"name":"constValue","source":"node_literal"}` or
+`{"name":"tripCount","source":"node_parameter","parameter":"trip_count"}`.
+Literal sources prohibit `parameter`; parameter sources require it. Native
+immediate operand capabilities remain input-specific `immediates` declarations.
+
+
+Execution decisions set native `ctrl`, `predicate`, and `fu_in` fields. Crossbar
+routes set `outport`; predicate captures set `predicate_in`. Multiple symbolic
+decisions that write different values to one native field/context are rejected.
+Immediate binds remain signed semantic integers in the mapping package, are
+masked only by the target, and become a periodic native constant queue whose
+period divides the control period. Unsupported IDs, missing or extra binds,
+impossible bypasses, orphan predicate storage, nonempty I/O, context mismatch,
+and preload overflow all fail before RTL construction or execution.
+
+Controllers, launch duration (`control_steps`), loader handshakes, control
+addresses, and packed control bits remain OpenCGRA-private and are not emitted
+as schedulable fabric resources.
